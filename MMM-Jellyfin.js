@@ -241,8 +241,25 @@ Module.register('MMM-Jellyfin', {
             }
 
             // Lookup for the certificate image
+            // Map common rating systems; fallback to Unknown if not found
+            const ratingMap = {
+                'GB-U': 'GB-U',
+                'GB-PG': 'GB-PG',
+                'GB-12': 'GB-12',
+                'GB-12A': 'GB-12A',
+                'GB-15': 'GB-15',
+                'GB-18': 'GB-18',
+                'GB-R18': 'GB-R18',
+                'U': 'GB-U',
+                'PG': 'GB-PG',
+                '12': 'GB-12',
+                '15': 'GB-15',
+                '18': 'GB-18'
+            };
+            
             const certificate = itemDetails.OfficialRating || 'Unknown';
-            const certificateImagePath = `modules/MMM-Jellyfin/certificates/${certificate}.png`;
+            const mappedRating = ratingMap[certificate] || 'Unknown';
+            const certificateImagePath = `modules/MMM-Jellyfin/certificates/${mappedRating}.png`;
 
             // Community Rating (rounded)
             const communityRating = itemDetails.CommunityRating
@@ -260,7 +277,9 @@ Module.register('MMM-Jellyfin', {
             const isAtmos = itemDetails.MediaStreams?.[1]?.DisplayTitle?.includes('Atmos');
             const atmosImagePath = isAtmos ? `modules/MMM-Jellyfin/quality/atmos.png` : null;
 
-            const certificateImage = this.createImageElement(certificateImagePath, '40px');
+            const certificateImage = mappedRating === 'Unknown' 
+                ? null 
+                : this.createImageElement(certificateImagePath, '40px');
             const resolutionImage = resolutionImagePath
                 ? this.createImageElement(resolutionImagePath, '50px', '5px')
                 : null;
@@ -344,7 +363,7 @@ Module.register('MMM-Jellyfin', {
             detailsRow.style.gap = '10px';
 
             // Add certificate and quality images only for Movies
-            if (itemDetails.Type === 'Movie') {
+            if (itemDetails.Type === 'Movie' && certificateImage) {
                 detailsRow.appendChild(certificateImage);
             }
             if (resolutionImage) detailsRow.appendChild(resolutionImage);
@@ -561,39 +580,83 @@ Module.register('MMM-Jellyfin', {
 
     fetchRecentlyAdded: async function () {
         console.log('Fetching recently added items...');
-        let url = '';
+        console.log('Configured mediaTypes:', moduleConfig.mediaTypes);
 
         const isOnline = await this.checkServerStatus();
         if (!isOnline) return; // Stop execution if the server is down
 
+        // Fetch each media type separately (Items/Latest doesn't work well with multiple types)
+        let allItems = [];
+
         if (moduleConfig.mediaTypes.includes('Movies')) {
-            url = `${serverUrl}/Users/${userId}/Items/Latest?IncludeItemTypes=Movie&Limit=15&api_key=${apiKey}`;
-        } else if (moduleConfig.mediaTypes.includes('Shows')) {
-            url = `${serverUrl}/Users/${userId}/Items/Latest?collectionType=tvshows&ParentId=a656b907eb3a73532e40e44b968d0225&api_key=${apiKey}`;
-        } else if (moduleConfig.mediaTypes.includes('Audio')) {
-            url = `${serverUrl}/Users/${userId}/Items/Latest?collectionType=music&ParentId=7e64e319657a9516ec78490da03edccb&api_key=${apiKey}`;
+            try {
+                const url = `${serverUrl}/Users/${userId}/Items/Latest?IncludeItemTypes=Movie&Limit=15&api_key=${apiKey}`;
+                console.log('Fetching Movies with URL:', url);
+                const response = await fetch(url);
+                if (response.ok) {
+                    const data = await response.json();
+                    console.log('Movies Response:', data);
+                    allItems = allItems.concat(data);
+                }
+            } catch (error) {
+                console.error('Error fetching movies:', error);
+            }
         }
 
+        if (moduleConfig.mediaTypes.includes('Shows')) {
+            try {
+                const url = `${serverUrl}/Users/${userId}/Items/Latest?IncludeItemTypes=Series&Limit=15&api_key=${apiKey}`;
+                console.log('Fetching Shows with URL:', url);
+                const response = await fetch(url);
+                if (response.ok) {
+                    const data = await response.json();
+                    console.log('Shows Response:', data);
+                    allItems = allItems.concat(data);
+                }
+            } catch (error) {
+                console.error('Error fetching shows:', error);
+            }
+        }
+
+        if (moduleConfig.mediaTypes.includes('Audio')) {
+            try {
+                const url = `${serverUrl}/Users/${userId}/Items/Latest?IncludeItemTypes=Audio&Limit=15&api_key=${apiKey}`;
+                console.log('Fetching Audio with URL:', url);
+                const response = await fetch(url);
+                if (response.ok) {
+                    const data = await response.json();
+                    console.log('Audio Response:', data);
+                    allItems = allItems.concat(data);
+                }
+            } catch (error) {
+                console.error('Error fetching audio:', error);
+            }
+        }
+
+        // Sort by DateCreated (most recent first)
+        allItems.sort((a, b) => new Date(b.DateCreated) - new Date(a.DateCreated));
+        
+        // Keep only the 15 most recent
+        allItems = allItems.slice(0, 15);
+        
+        console.log('Combined and sorted items. Total:', allItems.length);
+
         try {
-            const response = await fetch(url);
-            if (!response.ok) throw new Error('Failed to fetch recently added items');
-
-            const data = await response.json();
-            console.log(data);
-
-            if (JSON.stringify(data) === JSON.stringify(recentlyAddedItems)) {
+            if (JSON.stringify(allItems) === JSON.stringify(recentlyAddedItems)) {
                 console.log("Recently added items have not changed. Skipping update.");
                 return; // Do not update UI if no change
             }
 
-            recentlyAddedItems = data;
+            recentlyAddedItems = allItems;
             console.log(`Updated Recently Added - Found ${recentlyAddedItems.length} items.`);
 
             // Fetch detailed metadata for each item
             let detailedItems = [];
             for (let item of recentlyAddedItems) {
+                console.log(`Fetching details for item: ${item.Name} (${item.Type})`);
                 const details = await this.fetchItemDetails(item.Id);
                 if (details) {
+                    console.log(`Fetched details for: ${details.Name} (Type: ${details.Type})`);
                     detailedItems.push(details);
                 }
             }
